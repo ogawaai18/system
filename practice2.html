@@ -315,16 +315,16 @@ function processIncomingMessage(author, message, publishedAt) {
   else if (MODE === 'both_revealed') {
     // 【群B】：両者表示・属性開示
     if (author === EXPERT_AUTHOR_NAME) {
-      displayBadge = "熟練教員";
+      displayBadge = "助言者1";
       badgeColor = "#e65100";
       highlightClass = "highlight-expert";
-      speechText = `熟練教員より、${message}`;
+      speechText = `助言者1より、${message}`;
       showBadge = true;
     } else if (author === STUDENT_AUTHOR_NAME) {
-      displayBadge = "大学生";
+      displayBadge = "助言者2";
       badgeColor = "#2e7d32";
       highlightClass = "highlight-student";
-      speechText = `大学生より、${message}`;
+      speechText = `助言者2より、${message}`;
       showBadge = true;
     } else {
       return;
