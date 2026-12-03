@@ -50,7 +50,7 @@
     }
 
     /* ==========================================
-       映像表示ラッパー（左右分割クロップ対応）
+       映像表示ラッパー（拡大・クロップなしの通常表示）
        ========================================== */
     .video-container {
       width: 100%;
@@ -61,21 +61,11 @@
       background: #000;
     }
 
-    /* 通常モード（群B・群C：左右2分割がそのまま全体に映る） */
     .video-container iframe {
       width: 100%;
       height: 100%;
       border: none;
       display: block;
-    }
-
-    /* 群A（熟練者のみ）：左半分を幅200%で拡大し、右半分（大学生）を枠外に隠す */
-    .video-container.expert-crop iframe {
-      width: 200%;
-      height: 100%;
-      position: absolute;
-      top: 0;
-      left: 0;
     }
 
     /* ==========================================
@@ -94,12 +84,14 @@
 
     /* 助言者の属性ラベル */
     #authorBadge {
-      display: none; /* 初期は非表示 */
+      display: none;
       padding: 4px 12px;
       border-radius: 20px;
       font-size: 14px;
       font-weight: bold;
       margin-bottom: 8px;
+      background-color: #e65100;
+      color: #ffffff;
     }
 
     /* 助言本文 */
@@ -117,9 +109,8 @@
     }
 
     /* ==========================================
-       ハイライトアニメーション
+       ハイライトアニメーション（グループA用）
        ========================================== */
-    /* 熟練教員・助言者A用のハイライト（オレンジ系） */
     @keyframes highlightExpert {
       from {
         background-color: #ffe0b2;
@@ -134,22 +125,6 @@
     .highlight-expert {
       animation: highlightExpert 4s forwards;
     }
-
-    /* 大学生・助言者B用のハイライト（青緑系） */
-    @keyframes highlightStudent {
-      from {
-        background-color: #c8e6c9;
-        border-color: #43a047;
-      }
-      to {
-        background-color: white;
-        border-color: #345983;
-      }
-    }
-
-    .highlight-student {
-      animation: highlightStudent 4s forwards;
-    }
   </style>
 </head>
 
@@ -159,75 +134,50 @@
   授業観察支援システム
 </header>
 
-<button id="startButton">観察開始</button>
+<button id="startButton">観察開始（音声有効化）</button>
 
 <div class="section">
   <h2 id="videoTitle">視点映像</h2>
   <!-- 映像コンテナ -->
   <div class="video-container" id="videoBox">
-    <!--埋め込みURL-->
     <iframe id="videoIframe" src="" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" allowfullscreen></iframe>
   </div>
-  
+
   <!-- チャット表示コンテナ -->
   <div class="comment" id="commentBox">
     <h2>着目ポイント</h2>
     <div><span id="authorBadge"></span></div>
-    <p id="advice">...</p>
+    <p id="advice">配信接続中...</p>
     <p id="time"></p>
   </div>
 </div>
 
 <script>
 // ==========================================
-// 1. 設定項目（ここを環境に合わせて入力）
+// 1. 設定項目
 // ==========================================
 const API_KEY = "AIzaSyCnEKYem5NIE7YQQJTXCa8_z1EIq238Tms";
-const LIVE_ID = "9ZcBv1WrVN8"; // 配信動画ID
-
-// チャットを投稿する2名のYouTube表示名（正確に入力）
-const EXPERT_AUTHOR_NAME = "熟練教員のアカウント名";
-const STUDENT_AUTHOR_NAME = "大学生のアカウント名";
-
-// ==========================================
-// 2. モード判定（URLパラメータから取得）
-//   ?mode=expert_only   -> 群A（熟練者のみ・クロップ・熟練明示）
-//   ?mode=both_revealed -> 群B（両者表示・全画面・属性明示）
-//   ?mode=both_blind    -> 群C（両者表示・全画面・属性秘匿 A/B）
-// ==========================================
-const urlParams = new URLSearchParams(window.location.search);
-const MODE = urlParams.get('mode') || 'expert_only';
+const GAS_CONFIG_URL = "https://script.google.com/macros/s/AKfycbyomzYpf8a5OFAq5_j2yl0fw5MsB7kBjGWzWKLt3c0CgHH_ga_f1EQLM6Jgkjn3r25t/exec";
+let LIVE_ID = ""; // GASから自動取得
 
 let speechEnabled = false;
 let timer = null;
 let liveChatId = "";
 let lastMessageId = "";
 
-// 画面初期レイアウトの設定
+// 画面レイアウトの適用（グループA・そのまま表示）
 function applyModeLayout() {
-  const videoBox = document.getElementById("videoBox");
   const videoIframe = document.getElementById("videoIframe");
   const videoTitle = document.getElementById("videoTitle");
   const pageHeader = document.getElementById("pageHeader");
 
-  // YouTube埋め込みURLのセット
   videoIframe.src = `https://www.youtube.com/embed/${LIVE_ID}?controls=0`;
-
-  if (MODE === 'expert_only') {
-    // 【群A】：左半分の熟練者映像のみにクロップ
-    videoBox.classList.add("expert-crop");
-    videoTitle.textContent = "熟練教員 視点映像";
-    pageHeader.textContent = "授業観察支援システム（熟練教員視点）";
-  } else {
-    // 【群B・群C】：クロップせず2画面並列のまま表示
-    videoBox.classList.remove("expert-crop");
-    videoTitle.textContent = "観察視点映像";
-    pageHeader.textContent = "授業観察支援システム";
-  }
+  videoTitle.textContent = "視点映像";
+  pageHeader.textContent = "授業観察支援システム";
 }
 
 // ==========================================
-// 3. YouTube API: LiveChatId自動取得
+// 2. YouTube API: LiveChatId自動取得
 // ==========================================
 async function fetchLiveChatId(videoId) {
   const url = `https://www.googleapis.com/youtube/v3/videos?id=${videoId}&part=liveStreamingDetails&key=${API_KEY}`;
@@ -244,12 +194,11 @@ async function fetchLiveChatId(videoId) {
 }
 
 // ==========================================
-// 4. チャット取得・フィルタ・表示・読み上げ
+// 3. チャット取得・表示・読み上げ
 // ==========================================
 async function loadChat() {
   if (!liveChatId) return;
 
-  // part に authorDetails を含めて投稿者情報を取得
   const url = `https://www.googleapis.com/youtube/v3/liveChat/messages?liveChatId=${liveChatId}&part=snippet,authorDetails&key=${API_KEY}`;
 
   try {
@@ -259,7 +208,6 @@ async function loadChat() {
 
     const latest = data.items[data.items.length - 1];
 
-    // 新着メッセージの場合のみ処理
     if (latest.id !== lastMessageId) {
       lastMessageId = latest.id;
 
@@ -267,7 +215,6 @@ async function loadChat() {
       const message = latest.snippet.displayMessage;
       const publishedAt = latest.snippet.publishedAt;
 
-      // モードに応じたフィルタリングとラベル決定
       processIncomingMessage(authorName, message, publishedAt);
     }
   } catch (error) {
@@ -275,92 +222,31 @@ async function loadChat() {
   }
 }
 
-// メッセージの振り分けロジック
 function processIncomingMessage(author, message, publishedAt) {
-  let displayBadge = "";
-  let badgeColor = "#333";
-  let highlightClass = "";
-  let speechText = "";
-
-  // ----------------------------------------------------
-  // モード別の処理分岐
-  // ----------------------------------------------------
-  if (MODE === 'expert_only') {
-    // 【群A】：熟練教員以外は完全に無視（大学生コメントはスルー）
-    if (author !== EXPERT_AUTHOR_NAME) {
-      return; 
-    }
-    displayBadge = "熟練教員の助言";
-    badgeColor = "#e65100";
-    highlightClass = "highlight-expert";
-    speechText = `${message}`;
-  } 
-  else if (MODE === 'both_revealed') {
-    // 【群B】：両者表示・属性を明示
-    if (author === EXPERT_AUTHOR_NAME) {
-      displayBadge = "熟練教員";
-      badgeColor = "#e65100";
-      highlightClass = "highlight-expert";
-      speechText = `熟練教員より、${message}`;
-    } else if (author === STUDENT_AUTHOR_NAME) {
-      displayBadge = "学生指導員";
-      badgeColor = "#2e7d32";
-      highlightClass = "highlight-student";
-      speechText = `学生指導員より、${message}`;
-    } else {
-      return; // 指定した2名以外の視聴者チャットは除外
-    }
-  } 
-  else if (MODE === 'both_blind') {
-    // 【群C】：両者表示・属性は秘匿（助言者A/B）
-    if (author === EXPERT_AUTHOR_NAME) {
-      displayBadge = "助言者A";
-      badgeColor = "#1565c0";
-      highlightClass = "highlight-expert";
-      speechText = `助言者Aより、${message}`;
-    } else if (author === STUDENT_AUTHOR_NAME) {
-      displayBadge = "助言者B";
-      badgeColor = "#455a64";
-      highlightClass = "highlight-student";
-      speechText = `助言者Bより、${message}`;
-    } else {
-      return;
-    }
-  }
-
-  // ----------------------------------------------------
-  // 画面への反映
-  // ----------------------------------------------------
   const badgeEl = document.getElementById("authorBadge");
-  badgeEl.textContent = displayBadge;
-  badgeEl.style.backgroundColor = badgeColor;
-  badgeEl.style.color = "#ffffff";
+  badgeEl.textContent = "助言";
   badgeEl.style.display = "inline-block";
 
   document.getElementById("advice").textContent = message;
 
-  // 時刻表示 (HH:mm)
   const date = new Date(publishedAt);
   const time = date.getHours().toString().padStart(2, "0") + ":" +
                date.getMinutes().toString().padStart(2, "0");
   document.getElementById("time").textContent = time;
 
-  // アニメーション更新
   const box = document.getElementById("commentBox");
-  box.classList.remove("highlight-expert", "highlight-student");
-  void box.offsetWidth; // リフロー発生
-  box.classList.add(highlightClass);
+  box.classList.remove("highlight-expert");
+  void box.offsetWidth;
+  box.classList.add("highlight-expert");
 
-  // 音声読み上げ
   if (speechEnabled) {
-    const utterance = new SpeechSynthesisUtterance(speechText);
+    const utterance = new SpeechSynthesisUtterance(message);
     utterance.lang = "ja-JP";
     utterance.rate = 1.0;
     speechSynthesis.cancel();
     speechSynthesis.speak(utterance);
   }
 
-  // 10秒後に初期状態へ戻す
   clearTimeout(timer);
   timer = setTimeout(() => {
     document.getElementById("advice").textContent = "...";
@@ -370,7 +256,7 @@ function processIncomingMessage(author, message, publishedAt) {
 }
 
 // ==========================================
-// 5. イベントリスナーと初期化
+// 4. イベントリスナーと初期化
 // ==========================================
 document.getElementById("startButton").addEventListener("click", () => {
   speechEnabled = true;
@@ -381,6 +267,22 @@ document.getElementById("startButton").addEventListener("click", () => {
 });
 
 async function init() {
+  try {
+    document.getElementById("advice").textContent = "最新の設定を取得中...";
+    const res = await fetch(GAS_CONFIG_URL);
+    const config = await res.json();
+    LIVE_ID = (config.liveId || "").trim();
+  } catch (error) {
+    console.error("設定取得エラー:", error);
+    document.getElementById("advice").textContent = "設定の取得に失敗しました";
+    return;
+  }
+
+  if (!LIVE_ID) {
+    document.getElementById("advice").textContent = "配信IDが設定されていません";
+    return;
+  }
+
   applyModeLayout();
 
   liveChatId = await fetchLiveChatId(LIVE_ID);
