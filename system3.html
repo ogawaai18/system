@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>授業観察支援システム</title>
+  <style>
+    body {
+      margin: 0;
+      font-family: "Yu Gothic", sans-serif;
+      background: #dadde3;
+    }
+
+    header {
+      background: #002d63;
+      color: white;
+      text-align: center;
+      padding: 16px;
+      font-size: 22px;
+      font-weight: bold;
+    }
+
+    .section {
+      margin: 15px;
+    }
+
+    .section h2 {
+      color: #002d63;
+      margin-bottom: 8px;
+      font-size: 18px;
+    }
+
+    /* 観察開始ボタン */
+    #startButton {
+      display: block;
+      margin: 15px auto;
+      padding: 12px 24px;
+      font-size: 18px;
+      font-weight: bold;
+      background-color: #ff9800;
+      color: white;
+      border: none;
+      border-radius: 8px;
+      cursor: pointer;
+      box-shadow: 0 2px 5px rgba(0,0,0,0.2);
+    }
+
+    #startButton:hover {
+      background-color: #f57c00;
+    }
+
+    /* ==========================================
+       映像表示ラッパー（拡大・クロップなしの通常表示）
+       ========================================== */
+    .video-container {
+      width: 100%;
+      aspect-ratio: 16 / 9;
+      overflow: hidden;
+      position: relative;
+      border-radius: 12px;
+      background: #000;
+    }
+
+    .video-container iframe {
+      width: 100%;
+      height: 100%;
+      border: none;
+      display: block;
+    }
+
+    /* ==========================================
+       着目ポイント（コメントボックス）
+       ========================================== */
+    .comment {
+      margin-top: 15px;
+      background: white;
+      border: 3px solid #345983;
+      border-radius: 15px;
+      padding: 16px;
+      text-align: center;
+      box-shadow: 0 3px 8px rgba(0, 0, 0, 0.15);
+      transition: border-color 0.3s;
+    }
+
+    /* 助言者の属性ラベル */
+    #authorBadge {
+      display: none;
+      padding: 4px 12px;
+      border-radius: 20px;
+      font-size: 14px;
+      font-weight: bold;
+      margin-bottom: 8px;
+      background-color: #e65100;
+      color: #ffffff;
+    }
+
+    /* 助言本文 */
+    #advice {
+      font-size: 26px;
+      font-weight: bold;
+      color: #000000;
+      margin: 10px 0;
+      line-height: 1.4;
+    }
+
+    #time {
+      font-size: 16px;
+      color: #555555;
+    }
+
+    #recorderStatus {
+      margin: 8px 15px 0;
+      font-size: 12px;
+      color: #334155;
+      text-align: right;
+    }
+
+    /* ==========================================
+       ハイライトアニメーション（グループA用）
+       ========================================== */
+    @keyframes highlightExpert {
+      from {
+        background-color: #ffe0b2;
+        border-color: #fb8c00;
+      }
+      to {
+        background-color: white;
+        border-color: #345983;
+      }
+    }
+
+    .highlight-expert {
+      animation: highlightExpert 4s forwards;
+    }
+  </style>
+</head>
+
+<body>
+
+<header id="pageHeader">
+  授業観察支援システム
+</header>
+
+<div id="recorderStatus"></div>
+
+<button id="startButton">観察開始（音声有効化）</button>
+
+<div class="section">
+  <h2 id="videoTitle">視点映像</h2>
+  <!-- 映像コンテナ -->
+  <div class="video-container" id="videoBox">
+    <iframe id="videoIframe" src="" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" allowfullscreen></iframe>
+  </div>
+
+  <!-- チャット表示コンテナ -->
+  <div class="comment" id="commentBox">
+    <h2>着目ポイント</h2>
+    <div><span id="authorBadge"></span></div>
+    <p id="advice">配信接続中...</p>
+    <p id="time"></p>
+  </div>
+</div>
+
+<script>
+// ==========================================
+// 1. 設定項目
+// ==========================================
+const GAS_WEBAPP_URL = "https://script.google.com/macros/s/AKfycbxhMeXBZGQ1mL0H_Lq4PFzoYjblifKXCDRqN3dZshvxzB45Z0fDQXLiVaUM1bX9Win3/exec";
+
+// URL末尾に ?recorder=1 を付けた1端末だけがシート記録を担当
+const IS_RECORDER = new URLSearchParams(window.location.search).get("recorder") === "1";
+
+// 記録窓口の実行間隔（ms）と観察者側の表示ポーリング間隔（5秒 = 5000ms）
+const RECORD_INTERVAL_MS = 3500;
+const VIEW_POLL_INTERVAL_MS = 5000;
+
+let LIVE_ID = "";
+let speechEnabled = false;
+let clearAdviceTimer = null;
+let lastMessageId = "";
+let isPolling = false;
+
+function applyModeLayout() {
+  const videoIframe = document.getElementById("videoIframe");
+  const videoTitle = document.getElementById("videoTitle");
+  const pageHeader = document.getElementById("pageHeader");
+
+  videoIframe.src = `https://www.youtube.com/embed/${LIVE_ID}?controls=0`;
+  videoTitle.textContent = "視点映像";
+  pageHeader.textContent = "授業観察支援システム";
+}
+
+function updateRecorderBadge() {
+  const el = document.getElementById("recorderStatus");
+  el.textContent = IS_RECORDER ? "【記録窓口モード】チャット取得＆シート記録を実行中" : "";
+}
+
+async function pollGas(shouldRecord) {
+  if (isPolling) return;
+  isPolling = true;
+
+  try {
+    const query = shouldRecord ? `?action=record&_t=${Date.now()}` : `?_t=${Date.now()}`;
+    const res = await fetch(`${GAS_WEBAPP_URL}${query}`, { cache: "no-store" });
+    const data = await res.json();
+
+    const nextLiveId = (data.liveId || "").trim();
+    if (nextLiveId && nextLiveId !== LIVE_ID) {
+      LIVE_ID = nextLiveId;
+      applyModeLayout();
+    }
+
+    if (data.latestChat && data.latestChat.message) {
+      const msgId = String(data.latestChat.id);
+      if (msgId !== lastMessageId) {
+        lastMessageId = msgId;
+        processIncomingMessage(
+          data.latestChat.author,
+          data.latestChat.message,
+          data.latestChat.time
+        );
+      }
+    }
+  } catch (error) {
+    console.error("GAS通信エラー:", error);
+  } finally {
+    isPolling = false;
+  }
+}
+
+function processIncomingMessage(author, message, timeStr) {
+  const badgeEl = document.getElementById("authorBadge");
+  badgeEl.textContent = "助言";
+  badgeEl.style.display = "inline-block";
+
+  document.getElementById("advice").textContent = message;
+  document.getElementById("time").textContent = timeStr || "";
+
+  const box = document.getElementById("commentBox");
+  box.classList.remove("highlight-expert");
+  void box.offsetWidth;
+  box.classList.add("highlight-expert");
+
+  if (speechEnabled) {
+    const utterance = new SpeechSynthesisUtterance(message);
+    utterance.lang = "ja-JP";
+    utterance.rate = 1.0;
+    speechSynthesis.cancel();
+    speechSynthesis.speak(utterance);
+  }
+
+  clearTimeout(clearAdviceTimer);
+  clearAdviceTimer = setTimeout(() => {
+    document.getElementById("advice").textContent = "...";
+    document.getElementById("time").textContent = "";
+    badgeEl.style.display = "none";
+  }, 10000);
+}
+
+document.getElementById("startButton").addEventListener("click", () => {
+  speechEnabled = true;
+  const test = new SpeechSynthesisUtterance("観察を開始します");
+  test.lang = "ja-JP";
+  speechSynthesis.speak(test);
+  document.getElementById("startButton").style.display = "none";
+});
+
+async function init() {
+  updateRecorderBadge();
+  document.getElementById("advice").textContent = "最新の設定を取得中...";
+
+  await pollGas(IS_RECORDER);
+
+  if (!LIVE_ID) {
+    document.getElementById("advice").textContent = "配信IDが設定されていません";
+    return;
+  }
+
+  document.getElementById("advice").textContent = "準備完了（助言待機中）";
+
+  const interval = IS_RECORDER ? RECORD_INTERVAL_MS : VIEW_POLL_INTERVAL_MS;
+  setInterval(() => {
+    if (!IS_RECORDER && document.hidden) return;
+    pollGas(IS_RECORDER);
+  }, interval);
+}
+
+init();
+</script>
+</body>
+</html>
