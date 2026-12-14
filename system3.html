@@ -30,10 +30,17 @@
       font-size: 18px;
     }
 
+    .controls {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 8px;
+      margin: 15px auto;
+    }
+
     /* 観察開始ボタン */
     #startButton {
       display: block;
-      margin: 15px auto;
       padding: 12px 24px;
       font-size: 18px;
       font-weight: bold;
@@ -47,6 +54,29 @@
 
     #startButton:hover {
       background-color: #f57c00;
+    }
+
+    /* 観察終了ボタン（記録窓口側で表示） */
+    #stopButton {
+      display: none;
+      padding: 10px 20px;
+      font-size: 15px;
+      font-weight: bold;
+      background-color: #dc2626;
+      color: white;
+      border: none;
+      border-radius: 8px;
+      cursor: pointer;
+      box-shadow: 0 2px 5px rgba(0,0,0,0.2);
+    }
+
+    #stopButton:hover {
+      background-color: #b91c1c;
+    }
+
+    #stopButton:disabled {
+      background-color: #9ca3af;
+      cursor: not-allowed;
     }
 
     /* ==========================================
@@ -94,7 +124,7 @@
       color: #ffffff;
     }
 
-    /* 助言本文 */
+    /* 助言本文（最新1件目） */
     #advice {
       font-size: 26px;
       font-weight: bold;
@@ -108,6 +138,24 @@
       color: #555555;
     }
 
+    /* 直前の助言（2件目） */
+    .previous-advice {
+      margin-top: 14px;
+      padding-top: 12px;
+      border-top: 1px dashed #cbd5e1;
+      text-align: left;
+      font-size: 16px;
+      color: #334155;
+      display: none;
+    }
+
+    .previous-label {
+      font-size: 12px;
+      font-weight: bold;
+      color: #64748b;
+      margin-bottom: 4px;
+    }
+
     #recorderStatus {
       margin: 8px 15px 0;
       font-size: 12px;
@@ -116,7 +164,7 @@
     }
 
     /* ==========================================
-       ハイライトアニメーション（グループA用）
+       ハイライトアニメーション
        ========================================== */
     @keyframes highlightExpert {
       from {
@@ -143,7 +191,10 @@
 
 <div id="recorderStatus"></div>
 
-<button id="startButton">観察開始（音声有効化）</button>
+<div class="controls">
+  <button id="startButton">観察開始（読み込み・音声有効化）</button>
+  <button id="stopButton">観察終了（停止＆タイムスタンプ生成）</button>
+</div>
 
 <div class="section">
   <h2 id="videoTitle">視点映像</h2>
@@ -158,6 +209,11 @@
     <div><span id="authorBadge"></span></div>
     <p id="advice">配信接続中...</p>
     <p id="time"></p>
+
+    <div class="previous-advice" id="previousBox">
+      <div class="previous-label">直前の助言</div>
+      <div id="previousText"></div>
+    </div>
   </div>
 </div>
 
@@ -165,7 +221,7 @@
 // ==========================================
 // 1. 設定項目
 // ==========================================
-const GAS_WEBAPP_URL = "https://script.google.com/macros/s/AKfycbxhMeXBZGQ1mL0H_Lq4PFzoYjblifKXCDRqN3dZshvxzB45Z0fDQXLiVaUM1bX9Win3/exec";
+const GAS_WEBAPP_URL = "https://script.google.com/macros/s/AKfycbyomzYpf8a5OFAq5_j2yl0fw5MsB7kBjGWzWKLt3c0CgHH_ga_f1EQLM6Jgkjn3r25t/exec";
 
 // URL末尾に ?recorder=1 を付けた1端末だけがシート記録を担当
 const IS_RECORDER = new URLSearchParams(window.location.search).get("recorder") === "1";
@@ -179,6 +235,8 @@ let speechEnabled = false;
 let clearAdviceTimer = null;
 let lastMessageId = "";
 let isPolling = false;
+let isObserving = false;
+let pollTimerId = null;
 
 function applyModeLayout() {
   const videoIframe = document.getElementById("videoIframe");
@@ -192,7 +250,31 @@ function applyModeLayout() {
 
 function updateRecorderBadge() {
   const el = document.getElementById("recorderStatus");
-  el.textContent = IS_RECORDER ? "【記録窓口モード】チャット取得＆シート記録を実行中" : "";
+  el.textContent = IS_RECORDER ? "【記録窓口モード】チャット取得＆シート記録を担当" : "";
+}
+
+function renderRecentChats(recentChats) {
+  const list = Array.isArray(recentChats) ? recentChats : [];
+  const latest = list[0] || null;
+  const prev = list[1] || null;
+
+  const prevBox = document.getElementById("previousBox");
+  const prevText = document.getElementById("previousText");
+  if (prev && prev.message) {
+    prevText.textContent = prev.time ? `${prev.message}（${prev.time}）` : prev.message;
+    prevBox.style.display = "block";
+  } else {
+    prevText.textContent = "";
+    prevBox.style.display = "none";
+  }
+
+  if (!latest || !latest.message) return;
+
+  const msgId = String(latest.id);
+  if (msgId !== lastMessageId) {
+    lastMessageId = msgId;
+    processIncomingMessage(latest.author, latest.message, latest.time);
+  }
 }
 
 async function pollGas(shouldRecord) {
@@ -210,16 +292,10 @@ async function pollGas(shouldRecord) {
       applyModeLayout();
     }
 
-    if (data.latestChat && data.latestChat.message) {
-      const msgId = String(data.latestChat.id);
-      if (msgId !== lastMessageId) {
-        lastMessageId = msgId;
-        processIncomingMessage(
-          data.latestChat.author,
-          data.latestChat.message,
-          data.latestChat.time
-        );
-      }
+    if (Array.isArray(data.recentChats) && data.recentChats.length > 0) {
+      renderRecentChats(data.recentChats);
+    } else if (data.latestChat && data.latestChat.message) {
+      renderRecentChats([data.latestChat]);
     }
   } catch (error) {
     console.error("GAS通信エラー:", error);
@@ -257,32 +333,80 @@ function processIncomingMessage(author, message, timeStr) {
   }, 10000);
 }
 
-document.getElementById("startButton").addEventListener("click", () => {
+function startObservation() {
+  if (isObserving) return;
+  isObserving = true;
   speechEnabled = true;
+
   const test = new SpeechSynthesisUtterance("観察を開始します");
   test.lang = "ja-JP";
   speechSynthesis.speak(test);
+
   document.getElementById("startButton").style.display = "none";
-});
-
-async function init() {
-  updateRecorderBadge();
-  document.getElementById("advice").textContent = "最新の設定を取得中...";
-
-  await pollGas(IS_RECORDER);
-
-  if (!LIVE_ID) {
-    document.getElementById("advice").textContent = "配信IDが設定されていません";
-    return;
+  if (IS_RECORDER) {
+    document.getElementById("stopButton").style.display = "block";
+    document.getElementById("stopButton").disabled = false;
   }
 
-  document.getElementById("advice").textContent = "準備完了（助言待機中）";
+  document.getElementById("advice").textContent = "読み込み中（助言待機中）";
+
+  pollGas(IS_RECORDER);
 
   const interval = IS_RECORDER ? RECORD_INTERVAL_MS : VIEW_POLL_INTERVAL_MS;
-  setInterval(() => {
+  pollTimerId = setInterval(() => {
+    if (!isObserving) return;
     if (!IS_RECORDER && document.hidden) return;
     pollGas(IS_RECORDER);
   }, interval);
+}
+
+async function stopObservation() {
+  if (!isObserving) return;
+  isObserving = false;
+
+  if (pollTimerId) {
+    clearInterval(pollTimerId);
+    pollTimerId = null;
+  }
+
+  document.getElementById("stopButton").disabled = true;
+  document.getElementById("advice").textContent = "観察を終了し、タイムスタンプを作成中...";
+
+  if (IS_RECORDER) {
+    try {
+      await fetch(`${GAS_WEBAPP_URL}?action=stop&_t=${Date.now()}`, { cache: "no-store" });
+      document.getElementById("advice").textContent = "観察を終了しました（タイムスタンプ作成完了）";
+    } catch (error) {
+      console.error("終了処理エラー:", error);
+      document.getElementById("advice").textContent = "観察を終了しました（シート側もご確認ください）";
+    }
+  } else {
+    document.getElementById("advice").textContent = "観察を終了しました";
+  }
+}
+
+async function fetchConfigOnly() {
+  try {
+    const res = await fetch(`${GAS_WEBAPP_URL}?_t=${Date.now()}`, { cache: "no-store" });
+    const data = await res.json();
+    const nextLiveId = (data.liveId || "").trim();
+    if (nextLiveId && nextLiveId !== LIVE_ID) {
+      LIVE_ID = nextLiveId;
+      applyModeLayout();
+    }
+  } catch (error) {
+    console.error("設定取得エラー:", error);
+  }
+}
+
+document.getElementById("startButton").addEventListener("click", startObservation);
+document.getElementById("stopButton").addEventListener("click", stopObservation);
+
+async function init() {
+  updateRecorderBadge();
+  document.getElementById("advice").textContent = "設定を確認中...";
+  await fetchConfigOnly();
+  document.getElementById("advice").textContent = "「観察開始」ボタンを押すと読み込みが始まります";
 }
 
 init();
